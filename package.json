@@ -2,10 +2,45 @@
   "name": "bone-converter",
   "version": "1.0.0",
   "license": "MIT",
-  "description": "运行时骨骼名转换工具：将 Tripo AI 生成的 FBX 模型骨骼转换为 Mixamo 命名体系，使其可直接播放 Mixamo 动画",
-  "main": "./src/index.ts",
+  "description": "Runtime bone renaming tool: convert Tripo AI FBX models to Mixamo skeleton naming so Mixamo animations can be played directly. 运行时骨骼名转换工具：将 Tripo AI 生成的 FBX 模型骨骼转换为 Mixamo 命名体系。",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "tripo",
+    "mixamo",
+    "fbx",
+    "bone",
+    "skeleton",
+    "skinning",
+    "three",
+    "threejs",
+    "3d",
+    "animation",
+    "bone-converter",
+    "骨骼转换",
+    "骨骼重命名"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yyc-git/BoneConverter.git"
+  },
+  "homepage": "https://github.com/yyc-git/BoneConverter",
+  "bugs": {
+    "url": "https://github.com/yyc-git/BoneConverter/issues"
+  },
   "scripts": {
+    "build": "tsc src/index.ts --outDir dist --declaration --module commonjs --target ES2020 --moduleResolution node --esModuleInterop --skipLibCheck --allowSyntheticDefaultImports --resolveJsonModule --lib DOM,ESNext",
     "watch": "tsc -w -noEmit",
+    "prepublishOnly": "npm run build",
     "webpack:dev-server": "cross-env NODE_ENV=development webpack-dev-server --config webpack.config.js",
     "test:bdd": "jest --config jest.config.js",
     "test:e2e": "node test/e2e/e2e-runner.cjs"
