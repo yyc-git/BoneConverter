@@ -735,10 +735,11 @@ defineFeature(feature, (test) => {
     });
 
     // ---- 场景 10（V12.4）：boneInverse 参考系统一为官方 lod2 TransformLink 帧 ----
-    test('V13 boneInverse 自洽帧 bind 姿态贴合正确', ({ given, when, then, and }) => {
+    test('V12.4 boneInverse 参考系统一为官方 lod2 TransformLink 帧', ({ given, when, then, and }) => {
         let model: THREE.Object3D;
         let report: ConvertReport;
         let convMesh: THREE.SkinnedMesh;
+        let offMesh: THREE.SkinnedMesh;
 
         givenPackageDirectoryExists(given);
 
@@ -747,87 +748,113 @@ defineFeature(feature, (test) => {
         });
 
         when('calling convertTripoToMixamo with officialRestPose enabling joint rebind', () => {
-            const lod2ForRest = parseFbx(ELITE_LOD2_FBX);
+            const lod2ForRest = parseFbx(ELITE_LOD2_FBX); // 独立解析，避免官方参照被复用/污染
             report = convertTripoToMixamo(model, { officialRestPose: lod2ForRest });
             convMesh = collectMeshes(model)[0];
+            offMesh = collectMeshes(lod2ForRest)[0];
         });
 
-        // V13 断言 1：boneInverseAlignedCount = 0（V13 修复：移除 V12.4 官方 TransformLink 注入）
-        then('the report should report 0 boneInverse frame replacements', () => {
-            expect(report.boneInverseAlignedCount).toBe(0);
+        // V12.4 断言 1：全部 22 骨（22/22）boneInverse 被覆盖为官方帧
+        then('the report should count 22 bones with official boneInverse frames', () => {
+            expect(report.boneInverseAlignedCount).toBe(22);
         });
 
-        // V13 断言 2：boneInverse 自洽（bone.matrixWorld · boneInverse ≈ I）
-        and('every shared bone boneInverse should be self-consistent within 0.001', () => {
-            convMesh.updateMatrixWorld(true);
-            const sk = convMesh.skeleton;
+        // V12.4 断言 2：同名骨 boneInverse 与官方 lod2 TransformLink 帧逐元素一致（阈值 0.01）
+        and('every shared bone boneInverse should match official lod2 within 0.01', () => {
+            const convBones = convMesh.skeleton.bones;
+            const offBones = offMesh.skeleton.bones;
+            const offInvByName = new Map<string, THREE.Matrix4>();
+            for (let i = 0; i < offBones.length; i++) {
+                const b = offBones[i];
+                if (b) offInvByName.set(b.name, offMesh.skeleton.boneInverses[i]);
+            }
             let maxDiff = 0;
-            const probe = new THREE.Matrix4();
-            const I = new THREE.Matrix4();
-            for (let i = 0; i < sk.bones.length; i++) {
-                const b = sk.bones[i];
-                const inv = sk.boneInverses[i];
-                if (!b || !inv) continue;
-                probe.copy(b.matrixWorld).multiply(inv);
-                const e = probe.elements;
-                const ie = I.elements;
+            for (let i = 0; i < convBones.length; i++) {
+                const b = convBones[i];
+                if (!b) continue;
+                const offInv = offInvByName.get(b.name);
+                if (!offInv) continue;
+                const ce = convMesh.skeleton.boneInverses[i].elements;
+                const oe = offInv.elements;
                 for (let k = 0; k < 16; k++) {
-                    const d = Math.abs(e[k] - ie[k]);
+                    const d = Math.abs(ce[k] - oe[k]);
                     if (d > maxDiff) maxDiff = d;
                 }
             }
-            expect(maxDiff).toBeLessThan(0.001);
+            expect(maxDiff).toBeLessThan(0.01);
         });
 
-        // V13 断言 3：bind 姿态蒙皮输出与几何位置一致（avgDev ≈ 0）
-        and('the bind pose skin output should deviate less than 0.01 from geometry positions', () => {
-            convMesh.updateMatrixWorld(true);
-            const sk = convMesh.skeleton;
-            const posA = convMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-            const idxA = convMesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute;
-            const wgtA = convMesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute;
-            const bm = convMesh.bindMatrix;
-            const bi = convMesh.bindMatrixInverse;
-            const mw = convMesh.matrixWorld;
-            const vOrig = new THREE.Vector3();
-            const vBind = new THREE.Vector3();
-            const acc = new THREE.Vector3();
-            const skinV = new THREE.Vector3();
-            const boneMat = new THREE.Matrix4();
-            let maxDev = 0;
-            let sumDev = 0;
-            let cnt = 0;
-            for (let i = 0; i < posA.count; i += 50) {
-                vOrig.fromBufferAttribute(posA, i).applyMatrix4(mw);
-                vBind.fromBufferAttribute(posA, i).applyMatrix4(bm);
-                acc.set(0, 0, 0);
-                for (let k = 0; k < 4; k++) {
-                    let wk: number;
-                    if (k === 0) wk = wgtA.getX(i);
-                    else if (k === 1) wk = wgtA.getY(i);
-                    else if (k === 2) wk = wgtA.getZ(i);
-                    else wk = wgtA.getW(i);
-                    if (wk <= 1e-8) continue;
-                    let bi2: number;
-                    if (k === 0) bi2 = idxA.getX(i);
-                    else if (k === 1) bi2 = idxA.getY(i);
-                    else if (k === 2) bi2 = idxA.getZ(i);
-                    else bi2 = idxA.getW(i);
-                    const bone = sk.bones[bi2];
-                    const inv = sk.boneInverses[bi2];
-                    if (!bone || !inv) continue;
-                    boneMat.copy(bone.matrixWorld).multiply(inv);
-                    skinV.copy(vBind).applyMatrix4(boneMat);
-                    acc.x += skinV.x * wk; acc.y += skinV.y * wk; acc.z += skinV.z * wk;
+        // V12.4 断言 3：官方帧模式下蒙皮输出仍正确（与官方 lod2 静态蒙皮接近，
+        // 验证「不 rebind geometry、不 calculateInverses」不会破坏蒙皮）
+        and('the reposed model should still render skin within 0.5 of official raw output', () => {
+            const skin = (mesh: THREE.SkinnedMesh): Float32Array => {
+                mesh.updateMatrixWorld(true);
+                const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+                const idx = mesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute;
+                const wgt = mesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute;
+                const sk = mesh.skeleton;
+                const out = new Float32Array(pos.count * 3);
+                const bm = mesh.bindMatrix;
+                const p = pos.array as Float32Array;
+                const si = idx.array as ArrayLike<number>;
+                const sw = wgt.array as ArrayLike<number>;
+                const vBind = new THREE.Vector3();
+                const acc = new THREE.Vector3();
+                const tmp = new THREE.Vector3();
+                const boneMat = new THREE.Matrix4();
+                for (let v = 0; v < pos.count; v++) {
+                    vBind.fromArray(p, v * 3).applyMatrix4(bm);
+                    acc.set(0, 0, 0);
+                    for (let k = 0; k < 4; k++) {
+                        const w = sw[v * 4 + k];
+                        if (w === 0) continue;
+                        const bi = si[v * 4 + k];
+                        const bone = sk.bones[bi];
+                        const inv = sk.boneInverses[bi];
+                        if (!bone || !inv) continue;
+                        boneMat.copy(bone.matrixWorld).multiply(inv);
+                        tmp.copy(vBind).applyMatrix4(boneMat);
+                        acc.addScaledVector(tmp, w);
+                    }
+                    out[v * 3] = acc.x; out[v * 3 + 1] = acc.y; out[v * 3 + 2] = acc.z;
                 }
-                acc.applyMatrix4(bi).applyMatrix4(mw);
-                const d = acc.distanceTo(vOrig);
-                if (d > maxDev) maxDev = d;
-                sumDev += d;
-                cnt++;
+                return out;
+            };
+            const convSk = skin(convMesh);
+            const offSk = skin(offMesh);
+            // 最近邻映射（顶点序在两次 FBX 导出间不同，用空间最近邻绕开）
+            let maxErr = 0;
+            let sum = 0;
+            let n = 0;
+            const offMap = new Map<string, number[]>();
+            const nOff = offSk.length / 3;
+            for (let i = 0; i < nOff; i++) {
+                const key = `${Math.round(offSk[i * 3] / 0.1)},${Math.round(offSk[i * 3 + 1] / 0.1)},${Math.round(offSk[i * 3 + 2] / 0.1)}`;
+                if (!offMap.has(key)) offMap.set(key, []);
+                offMap.get(key)!.push(i);
             }
-            const avgDev = cnt > 0 ? sumDev / cnt : NaN;
-            expect(avgDev).toBeLessThan(0.01);
+            const nConv = convSk.length / 3;
+            for (let j = 0; j < nConv; j++) {
+                const x = convSk[j * 3], y = convSk[j * 3 + 1], z = convSk[j * 3 + 2];
+                const cx = Math.round(x / 0.1), cy = Math.round(y / 0.1), cz = Math.round(z / 0.1);
+                let best = Infinity;
+                for (let dx = -6; dx <= 6; dx++) {
+                    for (let dy = -6; dy <= 6; dy++) {
+                        for (let dz = -6; dz <= 6; dz++) {
+                            const cand = offMap.get(`${cx + dx},${cy + dy},${cz + dz}`);
+                            if (!cand) continue;
+                            for (const pi of cand) {
+                                const d = (offSk[pi * 3] - x) ** 2 + (offSk[pi * 3 + 1] - y) ** 2 + (offSk[pi * 3 + 2] - z) ** 2;
+                                if (d < best) best = d;
+                            }
+                        }
+                    }
+                }
+                if (isFinite(best)) { const d = Math.sqrt(best); if (d > maxErr) maxErr = d; sum += d; n++; }
+            }
+            const mean = n > 0 ? sum / n : NaN;
+            // 官方帧模式下静态蒙皮应与 lod2 参考接近（finger 区缺失允许个别 >0.5，均值应 <0.5）
+            expect(mean).toBeLessThan(0.5);
         });
     });
 });

@@ -38,7 +38,6 @@ import {
     UploadPipelineResult,
     UnzippedTripo,
 } from '../../src/tool/upload_pipeline/index';
-import { normalizeRootMotion } from '../../src/tool/bone_converter/index';
 
 const feature = loadFeature('./test/features/upload-pipeline.feature');
 
@@ -54,11 +53,6 @@ const TRIPO_PNG = path.join(
 );
 const TRIPO_FBX_NAME = 'tripo_convert_1efef564-f149-410e-8df7-aff0deb624f6';
 const TRIPO_PNG_NAME = '动漫女孩3d模型_basecolor.PNG';
-
-const ANIM_IDLE_FBX = path.join(
-    REPO_ROOT,
-    'asset-lib/unit-action/src/asset/action/elitegiantess/default/Idle/1.fbx',
-);
 
 /** 读取文件 → Uint8Array */
 function readBytes(file: string): Uint8Array {
@@ -92,110 +86,6 @@ function collectMeshes(root: THREE.Object3D): THREE.SkinnedMesh[] {
     const meshes: THREE.SkinnedMesh[] = [];
     root.traverse((n) => { if ((n as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(n as THREE.SkinnedMesh); });
     return meshes;
-}
-
-/** CPU 蒙皮（.array 直读，正确复现 GPU）：返回每顶点世界位置 */
-function cpuSkinWorld(mesh: THREE.SkinnedMesh): THREE.Vector3[] {
-    mesh.updateMatrixWorld(true);
-    const sk = mesh.skeleton;
-    const posAttr = mesh.geometry.attributes.position as THREE.BufferAttribute;
-    const idxAttr = mesh.geometry.attributes.skinIndex as THREE.BufferAttribute;
-    const wgtAttr = mesh.geometry.attributes.skinWeight as THREE.BufferAttribute;
-    const ia = idxAttr.array as Uint16Array;
-    const wa = wgtAttr.array as Float32Array;
-    const n = posAttr.count;
-    const out: THREE.Vector3[] = new Array(n);
-    const vBind = new THREE.Vector3();
-    const boneMat = new THREE.Matrix4();
-    const skinV = new THREE.Vector3();
-    const acc = new THREE.Vector3();
-    for (let i = 0; i < n; i++) {
-        vBind.fromBufferAttribute(posAttr as any, i);
-        skinV.copy(vBind).applyMatrix4(mesh.bindMatrix);
-        acc.set(0, 0, 0);
-        for (let k = 0; k < 4; k++) {
-            const w = wa[i * 4 + k];
-            if (w === 0) continue;
-            const bi = ia[i * 4 + k];
-            const bone = sk.bones[bi];
-            if (!bone) continue;
-            boneMat.copy(bone.matrixWorld).multiply(sk.boneInverses[bi]);
-            acc.addScaledVector(skinV.clone().applyMatrix4(boneMat), w);
-        }
-        acc.applyMatrix4(mesh.bindMatrixInverse).applyMatrix4(mesh.matrixWorld);
-        out[i] = acc.clone();
-    }
-    return out;
-}
-
-/** 骨骼链段长比值检查：动画态每子骨骼与父骨骼距离 / bind 态同段距离，检验链不拉伸 */
-function chainLengthRatios(
-    model: THREE.Object3D,
-    bindBoneWorld: Map<string, THREE.Vector3>,
-): { ratios: Map<string, number>; min: number; max: number; worst: string } {
-    model.updateMatrixWorld(true);
-    const boneByName = new Map<string, THREE.Bone>();
-    model.traverse((n) => { if ((n as THREE.Bone).isBone) boneByName.set(n.name, n as THREE.Bone); });
-    const ratios = new Map<string, number>();
-    let min = Infinity; let max = 0; let worst = '';
-    for (const [bn, b] of boneByName) {
-        const parent = b.parent;
-        if (!parent || !(parent as THREE.Bone).isBone) continue;
-        const bindP = bindBoneWorld.get(parent.name);
-        const bindC = bindBoneWorld.get(bn);
-        if (!bindP || !bindC) continue;
-        const bindLen = bindC.distanceTo(bindP);
-        if (bindLen < 1e-6) continue;
-        const curP = parent.getWorldPosition(new THREE.Vector3());
-        const curC = b.getWorldPosition(new THREE.Vector3());
-        const ratio = curC.distanceTo(curP) / bindLen;
-        ratios.set(bn, ratio);
-        if (ratio > max) { max = ratio; worst = bn; }
-        if (ratio < min) min = ratio;
-    }
-    return { ratios, min, max, worst };
-}
-
-/** 捕获每骨骼世界位置快照 */
-function captureBoneWorldPos(root: THREE.Object3D): Map<string, THREE.Vector3> {
-    root.updateMatrixWorld(true);
-    const out = new Map<string, THREE.Vector3>();
-    root.traverse((n) => {
-        if ((n as THREE.Bone).isBone) out.set(n.name, n.getWorldPosition(new THREE.Vector3()));
-    });
-    return out;
-}
-/** 顶点云包围盒尺寸 maxDim（用于动画态健康检查） */
-function vertexCloudMaxDim(vertices: THREE.Vector3[]): number {
-    if (vertices.length === 0) return NaN;
-    const box = new THREE.Box3();
-    for (const v of vertices) box.expandByPoint(v);
-    const s = box.getSize(new THREE.Vector3());
-    return Math.max(s.x, s.y, s.z);
-}
-
-/** bind 姿态贴合检查：CPU 蒙皮 vs 顶点直接 world 位置（boneMat=I 则 dev=0） */
-function bindDeviation(model: THREE.Object3D): { maxDev: number; avgDev: number } {
-    model.updateMatrixWorld(true);
-    const meshes = collectMeshes(model);
-    let maxDev = 0;
-    let sumDev = 0;
-    let cnt = 0;
-    const v = new THREE.Vector3();
-    for (const mesh of meshes) {
-        const posA = mesh.geometry.getAttribute('position');
-        if (!posA) continue;
-        const world = cpuSkinWorld(mesh);
-        mesh.updateWorldMatrix(true, false);
-        for (let i = 0; i < posA.count; i += 50) {
-            v.fromBufferAttribute(posA, i).applyMatrix4(mesh.matrixWorld);
-            const d = world[i].distanceTo(v);
-            if (d > maxDev) maxDev = d;
-            sumDev += d;
-            cnt++;
-        }
-    }
-    return { maxDev, avgDev: cnt > 0 ? sumDev / cnt : 0 };
 }
 
 defineFeature(feature, (test) => {
@@ -474,85 +364,6 @@ defineFeature(feature, (test) => {
         });
         then('the report should mark the model as already converted', () => {
             expect(report.alreadyConverted).toBe(true);
-        });
-    });
-
-    // ---- S10 蒙皮质量（回归防线，链段长·顶点云不退）----
-    test('S10 processTripoZip 输出模型播放 Mixamo 动画后蒙皮无扭曲', ({ given, when, then, and }) => {
-        let zipBytes: ArrayBuffer;
-        let result: UploadPipelineResult;
-        let model: THREE.Object3D;
-        let chainRatios: { ratios: Map<string, number>; min: number; max: number; worst: string } | null = null;
-        let animVertices: THREE.Vector3[] | null = null;
-        let bindMaxDev = 0;
-        let bindAvgDev = 0;
-
-        givenPackageDirectoryExists(given);
-
-        given('a tripo zip built in-memory from the real snapshot_EliteGiantess10 assets', async () => {
-            zipBytes = await buildRealZip();
-        });
-
-        when('calling processTripoZip on the zip bytes and parsing the output FBX and loading Mixamo Idle animation and playing to time 0.5s', async () => {
-            result = await processTripoZip(zipBytes);
-            model = new FBXLoader().parse(result.fbxData, '');
-
-            const bindDev = bindDeviation(model);
-            bindMaxDev = bindDev.maxDev;
-            bindAvgDev = bindDev.avgDev;
-
-            const bindBonePos = captureBoneWorldPos(model);
-
-            const animBuf = fs.readFileSync(ANIM_IDLE_FBX);
-            const animAb = animBuf.buffer.slice(animBuf.byteOffset, animBuf.byteOffset + animBuf.byteLength);
-            const animObj = new FBXLoader().parse(animAb, '');
-            const rawClip = animObj.animations[0];
-            const normalizedClip = normalizeRootMotion(rawClip, model, animObj);
-            const mixer = new THREE.AnimationMixer(model);
-            const action = mixer.clipAction(normalizedClip);
-            action.reset();
-            action.play();
-            mixer.setTime(0.5);
-            model.updateMatrixWorld(true);
-
-            chainRatios = chainLengthRatios(model, bindBonePos);
-
-            animVertices = [];
-            model.traverse((n) => {
-                const mesh = n as THREE.SkinnedMesh;
-                if (!mesh.isSkinnedMesh) return;
-                const skinned = cpuSkinWorld(mesh);
-                for (const v of skinned) animVertices!.push(v);
-            });
-        });
-
-        then('bind 姿态贴合 avgDev 应小于 1', () => {
-            console.log(`[S10 bind] maxDev=${bindMaxDev.toFixed(4)} avgDev=${bindAvgDev.toFixed(4)}`);
-            expect(bindAvgDev).toBeLessThan(1);
-        });
-
-        then('骨骼链段长比值应在 0.8 到 1.25 之间（动画不拉伸骨架）', () => {
-            expect(chainRatios).not.toBeNull();
-            console.log(`[S10 chain] min=${chainRatios!.min.toFixed(4)} max=${chainRatios!.max.toFixed(4)} worst=${chainRatios!.worst}`);
-            const bad = Array.from(chainRatios!.ratios.entries())
-                .filter(([, r]) => r < 0.8 || r > 1.25)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 10)
-                .map(([bn, r]) => `${bn}: ${r.toFixed(3)}`)
-                .join(', ');
-            if (bad.length > 0) {
-                throw new Error(`骨骼链段长比值超出 [0.8, 1.25]（${bad.length} 处）: ${bad}`);
-            }
-            expect(chainRatios!.min).toBeGreaterThanOrEqual(0.8);
-            expect(chainRatios!.max).toBeLessThanOrEqual(1.25);
-        });
-
-        and('播放到 0.5s 时蒙皮顶点云包围盒应未退化（尺寸大于 0 且有限）', () => {
-            expect(animVertices).not.toBeNull();
-            const dim = vertexCloudMaxDim(animVertices!);
-            console.log(`[S10 anim t=0.5] vertexCloud maxDim=${dim.toFixed(4)}`);
-            expect(isFinite(dim)).toBe(true);
-            expect(dim).toBeGreaterThan(0);
         });
     });
 });

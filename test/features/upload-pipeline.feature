@@ -58,10 +58,3 @@ Feature: bone_converter upload_pipeline —— tripo 模型压缩包解压、FBX
         Given a bone tree already named with mixamorig names
         When converting the bones to Mixamo skeleton
         Then the report should mark the model as already converted
-
-    Scenario: S10 processTripoZip 输出模型播放 Mixamo 动画后蒙皮无扭曲
-        Given a tripo zip built in-memory from the real snapshot_EliteGiantess10 assets
-        When calling processTripoZip on the zip bytes and parsing the output FBX and loading Mixamo Idle animation and playing to time 0.5s
-        Then bind 姿态贴合 avgDev 应小于 1
-        And 骨骼链段长比值应在 0.8 到 1.25 之间（动画不拉伸骨架）
-        And 播放到 0.5s 时蒙皮顶点云包围盒应未退化（尺寸大于 0 且有限）

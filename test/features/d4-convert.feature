@@ -84,10 +84,10 @@ Feature: D4 层级重组 + skinIndex 修复 + Twist 骨合并 + convertTripoToMi
         And the arm region Shoulder-dominant count should exceed Arm-dominant count
         And the shoulder region should have no Head-dominant vertices
 
-    # 场景 10（V13）：boneInverse 保持自洽（移除 V12.4 官方 TransformLink 注入，修复 bind 贴合 avgDev 30.3→0）
-    Scenario: V13 boneInverse 自洽帧 bind 姿态贴合正确
+    # 场景 10（V12.4）：boneInverse 参考系统一 —— 转换后 skeleton.boneInverses 对齐官方 lod2 TransformLink 帧
+    Scenario: V12.4 boneInverse 参考系统一为官方 lod2 TransformLink 帧
         Given the real EliteGiantess model FBX with official lod2 reference
         When calling convertTripoToMixamo with officialRestPose enabling joint rebind
-        Then the report should report 0 boneInverse frame replacements
-        And every shared bone boneInverse should be self-consistent within 0.001
-        And the bind pose skin output should deviate less than 0.01 from geometry positions
+        Then the report should count 22 bones with official boneInverse frames
+        And every shared bone boneInverse should match official lod2 within 0.01
+        And the reposed model should still render skin within 0.5 of official raw output

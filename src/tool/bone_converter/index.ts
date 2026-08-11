@@ -25,7 +25,7 @@ import { DEFAULT_TRIPO_TO_MIXAMO_MAP, TWIST_BONE_PATTERNS, DEFAULT_UNMAPPED_KEEP
 import { renameBones } from './renameBones';
 import { restructureHierarchy } from './restructureHierarchy';
 import { fixSkinningIndices } from './fixSkinningIndices';
-import { alignRestPoseToOfficial, alignMeshToLod2 } from './alignRestPose';
+import { alignRestPoseToOfficial, alignMeshToLod2, applyOfficialBoneInverses } from './alignRestPose';
 import { rebindJointVerts, RebindJointResult } from './rebindJointVerts';
 import { collectBones, collectSkinnedMeshes } from './utils';
 
@@ -199,15 +199,24 @@ export function convertTripoToMixamo(
         }
     }
 
-    // ── 8.7 boneInverse 参考系（V12.4 → 已移除，V13 skin 修复）──
-    // V12.4 方案 A：把 lod2 TransformLink 帧注入 skeleton → boneMat≠I，导致 bind 姿态
-    // 贴合 avgDev=30.3 / maxDev=80.1（diag-skin B0' 实测）。根因：官方 TransformLink 与
-    // 自洽帧不同参考系，bindMatrix（m.bind() 生成）与官方 bind 矩阵不一致，蒙皮公式
-    // bindMatrix⁻¹·Σ(w·boneMat)·bindMatrix·v ≠ v。
-    // V13 修复：移除官方帧注入，保留 alignRestPoseToOfficial 的自洽 boneInverse（boneMat=I），
-    // bind 姿态贴合回到 ≈0。reposeModelBind 自洽帧模式下走 V11 rebind+calculateInverses 路径，
-    // 动画行为不变（probe-v11-skin 已实测正确）。
-    const boneInverseAlignedCount = 0;
+    // ── 8.7 boneInverse 参考系统一（V12.4，方案 A）──
+    // 根因（v11 定位轮实锤）：conv 重建骨架 calculateInverses() 生成自洽帧（boneMat=I），
+    // 与官方 lod2 的 FBX TransformLink 原生绑定矩阵（boneMat≠I）参考系不一致（同名骨 maxDiff=6.031），
+    // 经 rePoseModelBindToAnimRest 的 rebindSkinVertices 放大为 geometry 77 分歧 → 动画帧对比 un≈15000。
+    // 修复：把官方 lod2 同名骨 boneInverse 按名映射覆盖到 conv skeleton，使：
+    //   ① convert 输出直接播放（不走 normalize）的路径蒙皮公式与官方一致；
+    //   ② rePoseModelBindToAnimRest 的 oldBoneInverses 捕获点（reposeModelBind.ts:117）捕获到官方帧，
+    //      官方帧模式下不 rebind geometry、不 calculateInverses（reposeModelBind.ts 内处理）。
+    // 必须在 step 7（Skeleton 重建 + bind，会重算 boneInverse）之后执行。
+    let boneInverseAlignedCount = 0;
+    if (options.officialRestPose) {
+        boneInverseAlignedCount = applyOfficialBoneInverses(obj, options.officialRestPose);
+        if (boneInverseAlignedCount > 0) {
+            warnings.push(
+                `boneInverse 参考系统一(V12.4): ${boneInverseAlignedCount} 骨对齐官方 lod2 TransformLink 帧`,
+            );
+        }
+    }
 
     // ── 9. 生成报告 ──
     const boneNamesAfter = collectBones(obj).map((b) => b.name);
