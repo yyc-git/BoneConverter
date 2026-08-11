@@ -1,13 +1,12 @@
 /**
- * bone_converter Demo 入口（D1 + D4 集成）
+ * bone_converter Demo 入口
  *
  * 功能：
  *  1. 创建 Three.js 场景（Scene + PerspectiveCamera + WebGLRenderer + OrbitControls）
- *  2. 「加载 Tripo 模型」按钮 → FBXLoader 加载精英巨大娘 lod1 模型 → 显示 T-pose + 骨骼列表
- *  3. 「Tripo→Mixamo 转换」按钮 → convertTripoToMixamo 完整转换（骨骼 41→22）→ 显示转换报告
- *  4. 「加载 Mixamo 动画」按钮 → FBXLoader 加载 Mixamo Idle 动画 → 显示动画轨道列表
- *  5. 「播放 / 停止」按钮 → AnimationMixer 播放 / 停止
- *  6. 底部日志区：console 风格日志（加载耗时、骨骼数、转换报告、轨道数）
+ *  2. 「上传 Tripo zip → 转换」→ processTripoZip 全链路处理（unzip→loadFbx→convert→exportFbx）→ 显示模型 + 骨骼列表
+ *  3. 「加载 Mixamo 动画」按钮 → FBXLoader 加载 Mixamo 动画 → 显示动画轨道列表
+ *  4. 「播放 / 停止」按钮 → AnimationMixer 播放 / 停止
+ *  5. 底部日志区：console 风格日志（加载耗时、骨骼数、转换报告、轨道数）
  *
  * 资源通过 webpack-dev-server static 托管（publicPath /asset-lib），以 URL 引用。
  */
@@ -15,23 +14,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { DebugPanel } from './DebugPanel';
-import { convertTripoToMixamo, normalizeRootMotion } from '../src/tool/bone_converter';
+import { normalizeRootMotion } from '../src/tool/bone_converter';
 import { processTripoZip } from '../src/tool/upload_pipeline';
 
 // ===== 资源 URL（对应 asset-lib 真实文件）=====
-// V13：demo 改用 snapshot_EliteGiantess10 的 Tripo 模型（1efef564），
-// 它与 Mixamo 官方 lod2 绑骨（model_EliteGiantess10_lod2.fbx）是同一套网格 →
-// 转换时传入 lod2 官方骨架作为 rest pose 参照（officialRestPose），
-// 转换后骨骼 rest transform 与 Mixamo 官方完全一致（D6 验收）。
-const MODEL_URL = '/snapshot/tripo_convert_1efef564-f149-410e-8df7-aff0deb624f6/tripo_convert_1efef564-f149-410e-8df7-aff0deb624f6.fbx';
-/** Mixamo 官方 lod2 绑骨骨架（rest pose 对齐参照） */
-const OFFICIAL_REST_URL = '/snapshot/model_EliteGiantess10_lod2.fbx';
 const ANIM_URL = '/asset-lib/unit-action/src/asset/action/elitegiantess/default/DeathHeadshot/1.fbx'; // TEMP-V13: DeathHeadshot test (revert to Idle)
 
 // ===== 按钮 =====
-const btnLoadModel = document.getElementById('btn-load-model') as HTMLButtonElement;
-const btnLoadOfficial = document.getElementById('btn-load-official') as HTMLButtonElement;
-const btnConvert = document.getElementById('btn-convert') as HTMLButtonElement;
 const btnLoadAnim = document.getElementById('btn-load-anim') as HTMLButtonElement;
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnStop = document.getElementById('btn-stop') as HTMLButtonElement;
@@ -74,8 +63,6 @@ let currentClip: THREE.AnimationClip | null = null;
 let animClip: THREE.AnimationClip | null = null;
 /** 原始动画 FBX 骨架（含 Mixamo 静态 rest），供 normalizeRootMotion 变体 B 采样 S_w */
 let animSkeleton: THREE.Object3D | null = null;
-/** V12：Mixamo 官方 lod2 骨架（rest pose 对齐参照），加载模型时一并异步加载 */
-let officialRestRoot: THREE.Object3D | null = null;
 
 // window 访问出口：demo 专用（e2e 通过 window.__xxx__ 断言），统一走 win 保持简洁
 const win = window as any;
@@ -313,7 +300,6 @@ function handleZipUpload(file: File): void {
             fitCameraToModel(obj);
 
             btnLoadAnim.disabled = false;
-            btnConvert.disabled = true; // 已是转换后模型
             if (animClip) computeAnimMatch();
             setStatus(`zip 转换完成：${bones.length} 骨骼，可加载动画播放`);
         })
@@ -322,112 +308,6 @@ function handleZipUpload(file: File): void {
             setStatus('zip 处理失败');
             console.error(err);
         });
-}
-
-// ===== 加载 Tripo 模型 =====
-function loadModel(): void {
-    const t0 = performance.now();
-    setStatus('加载模型中…');
-    log(`开始加载模型: ${MODEL_URL}`);
-
-    // V12：同时预加载 Mixamo 官方 lod2 骨架（rest pose 参照），转换时传入
-    // convertTripoToMixamo(options.officialRestPose)。失败不阻塞模型加载，转换时降级。
-    if (!officialRestRoot) {
-        fbxLoader.load(
-            OFFICIAL_REST_URL,
-            (obj) => {
-                officialRestRoot = obj;
-                const bones = collectBoneNames(obj);
-                log(`官方 lod2 骨架已加载（${bones.length} 骨），转换时将作为 rest pose 参照`, 'ok');
-            },
-            undefined,
-            (err) => {
-                log(`官方 lod2 骨架加载失败: ${err instanceof Error ? err.message : String(err)}`, 'warn');
-            },
-        );
-    }
-
-    fbxLoader.load(
-        MODEL_URL,
-        (object) => {
-            // 清除旧模型
-            if (model) scene.remove(model);
-            // G2：重载模型时旧 mixer/动画引用随旧模型一并失效，重置避免误用旧骨骼
-            mixer = null;
-            currentClip = null;
-            win.__ANIM_MIXER__ = null;
-            model = object;
-            scene.add(object);
-
-            const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-            const bones = collectBoneNames(object);
-            panel.setBoneList(bones);
-
-            log(`模型加载成功，耗时 ${elapsed}s`, 'ok');
-            log(`骨骼数量: ${bones.length}`);
-            log(`SkinnedMesh 数量: ${collectSkinnedMeshCount(object)}`);
-            // D1 探针（方案 P2-1）：打印 Root 的 local/world scale，确认是否为单位阵
-            probeRootScale(object);
-            // D1 探针：Twist 骨 parent（方案 P2-4）
-            probeTwistBones(bones, object);
-
-            btnConvert.disabled = false;
-            btnLoadAnim.disabled = false;
-            // V12：Tripo 模型也是大模型（约 100 单位），拉远相机适配
-            fitCameraToModel(object);
-            // G1：重载模型后若已加载动画，重算轨道匹配（骨骼命名可能已变化）
-            if (animClip) computeAnimMatch();
-            setStatus('模型已加载，可转换或加载动画');
-        },
-        undefined,
-        (err) => {
-            log(`模型加载失败: ${err instanceof Error ? err.message : String(err)}`, 'error');
-            setStatus('模型加载失败');
-        },
-    );
-}
-
-// ===== 加载 Mixamo 官方模型（lod2，对照组）=====
-// V12 对照实验：直接加载官方 lod2 模型，看它播放 Mixamo 动画是否正确。
-// 如果官方模型播放正常 → 问题在转换/对齐链路；如果官方模型也异常 → 问题在动画/播放链路。
-function loadOfficialModel(): void {
-    const t0 = performance.now();
-    setStatus('加载官方 lod2 模型中…');
-    log(`开始加载官方模型: ${OFFICIAL_REST_URL}`);
-
-    fbxLoader.load(
-        OFFICIAL_REST_URL,
-        (object) => {
-            if (model) scene.remove(model);
-            mixer = null;
-            currentClip = null;
-            win.__ANIM_MIXER__ = null;
-            model = object;
-            officialRestRoot = object;
-            scene.add(object);
-
-            const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-            const bones = collectBoneNames(object);
-            panel.setBoneList(bones);
-
-            log(`官方模型加载成功，耗时 ${elapsed}s`, 'ok');
-            log(`骨骼数量: ${bones.length}（官方 65 骨）`);
-            log(`SkinnedMesh 数量: ${collectSkinnedMeshCount(object)}`);
-
-            // V12：官方模型 bbox 可能很大（lod2 约 100 单位），拉远相机适配
-            fitCameraToModel(object);
-
-            btnConvert.disabled = true; // 官方模型无需转换
-            btnLoadAnim.disabled = false;
-            if (animClip) computeAnimMatch();
-            setStatus('官方模型已加载，可加载动画并播放（对照组）');
-        },
-        undefined,
-        (err) => {
-            log(`官方模型加载失败: ${err instanceof Error ? err.message : String(err)}`, 'error');
-            setStatus('官方模型加载失败');
-        },
-    );
 }
 
 /** 相机适配：按模型 bbox 拉远镜头（lod2/Tripo 模型约 100 单位，默认相机看不到全貌） */
@@ -464,83 +344,6 @@ function probeRootScale(root: THREE.Object3D): void {
         localScale.lengthSq() === 3 ? '[探针] Root 缩放为单位阵' : '[探针] ⚠️ Root 携带非单位缩放，注意 attach() 烘焙',
         localScale.lengthSq() === 3 ? 'ok' : 'warn',
     );
-}
-
-/** 探针：Twist 骨的实际 parent（方案 P2-4） */
-function probeTwistBones(bones: string[], root: THREE.Object3D): void {
-    const twistPattern = /(Twist|twist)\d+$/i;
-    const twistBones = bones.filter((n) => twistPattern.test(n));
-    if (twistBones.length === 0) {
-        log(`[探针] 未检测到 Twist 骨`, 'info');
-        return;
-    }
-    const parents: string[] = [];
-    root.traverse((node) => {
-        if ((node as THREE.Bone).isBone && twistPattern.test(node.name)) {
-            const parent = node.parent;
-            parents.push(`${node.name} -> parent=${parent ? parent.name : '(无)'}`);
-        }
-    });
-    log(`[探针] Twist 骨 ${twistBones.length} 个:`, 'info');
-    parents.forEach((p) => log(`  ${p}`, 'info'));
-}
-
-// ===== Tripo→Mixamo 转换（D4）=====
-function convertToMixamo(): void {
-    if (!model) {
-        log('请先加载 Tripo 模型', 'warn');
-        return;
-    }
-    const t0 = performance.now();
-    setStatus('转换中…');
-    log('开始 convertTripoToMixamo…');
-
-    // 转换会重建 Skeleton，先停掉动画 mixer，避免引用旧骨骼
-    if (mixer) {
-        mixer.stopAllAction();
-        mixer = null;
-        currentClip = null;
-        win.__ANIM_MIXER__ = null;
-        // B1：动画已终止，播放标记同步复位（e2e 据此断言）
-        win.__ANIM_PLAYING__ = false;
-        btnPlay.disabled = true;
-        btnStop.disabled = true;
-        log('已停掉 AnimationMixer（Skeleton 即将重建）', 'warn');
-    }
-
-    const report = convertTripoToMixamo(model, { officialRestPose: officialRestRoot ?? undefined });
-    const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-
-    // 用转换后的骨骼更新列表
-    panel.setBoneList(report.boneNamesAfter);
-
-    log(`转换完成，耗时 ${elapsed}s`, 'ok');
-    log(`骨骼数: ${report.boneCountBefore} → ${report.boneCountAfter}`);
-    log(`重命名骨骼数: ${report.renameCount}`);
-    log(`合并 Twist 骨: ${report.mergedTwistCount} 个`);
-    log(`修复蒙皮顶点: ${report.fixedVertexCount} 槽位`);
-    log(`Skeleton 重建: ${report.skeletonRebuilt ? '是' : '否'}`);
-    log(`rest pose 对齐骨数: ${report.restPoseAlignedCount}（D6：对齐 Mixamo 官方 lod2）`, report.restPoseAlignedCount > 0 ? 'ok' : 'warn');
-    if (report.unmatchedBones.length > 0) {
-        log(`未匹配骨骼（保留）: ${report.unmatchedBones.join(', ')}`, 'warn');
-    }
-    if (report.warnings.length > 0) {
-        report.warnings.forEach((w) => log(`警告: ${w}`, 'warn'));
-    }
-    // 转换报告挂到 window，供 e2e 断言
-    win.__CONVERT_REPORT__ = report;
-
-    // 转换后骨骼已是 Mixamo 命名，可直接匹配 Mixamo 动画轨道
-    if (animClip) {
-        setupMixer();
-        log('转换后骨骼已匹配 Mixamo 命名，可播放动画', 'info');
-        // D5：转换改变了骨骼命名，重新统计轨道匹配率并更新显示
-        const match = computeAnimMatch();
-        setStatus(`转换完成：${report.boneCountBefore} → ${report.boneCountAfter} 骨骼，轨道匹配 ${match ? (match.rate * 100).toFixed(1) : '-'}%`);
-    } else {
-        setStatus(`转换完成：${report.boneCountBefore} → ${report.boneCountAfter} 骨骼`);
-    }
-    btnConvert.disabled = true;
 }
 
 // ===== 加载 Mixamo 动画 =====
@@ -621,11 +424,6 @@ function setupMixer(): void {
     log('AnimationMixer 已建立（轨道按骨骼名匹配）', 'info');
 }
 
-/** 按名称查找骨骼（traverse），找不到返回 null */
-// eslint 禁掉未使用警告；e2e/demo 预留工具（当前未被调用，保留以便后续调试）
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-// (no-op：findBone 已移除，见下方 loadAnim 直接内联遍历)
-
 // ===== 播放 / 停止 =====
 function playAnim(): void {
     if (!mixer || !currentClip) return;
@@ -647,9 +445,6 @@ function stopAnim(): void {
 }
 
 // ===== 事件绑定 =====
-btnLoadModel.addEventListener('click', loadModel);
-btnLoadOfficial.addEventListener('click', loadOfficialModel);
-btnConvert.addEventListener('click', convertToMixamo);
 btnLoadAnim.addEventListener('click', loadAnim);
 btnPlay.addEventListener('click', playAnim);
 btnStop.addEventListener('click', stopAnim);
@@ -679,5 +474,5 @@ function animate(): void {
 animate();
 
 log('Demo 已启动（D1）', 'ok');
-log('点击「加载 Tripo 模型」开始。资源由 dev-server 托管于 /asset-lib', 'info');
+log('点击「上传 Tripo zip → 转换」上传 zip 文件，或直接加载动画。资源由 dev-server 托管于 /asset-lib', 'info');
 
