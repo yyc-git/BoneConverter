@@ -31,16 +31,32 @@ export function fixSkinningIndices(
     for (const mesh of collectSkinnedMeshes(obj)) {
         const siRaw = mesh.geometry.getAttribute('skinIndex');
         const swRaw = mesh.geometry.getAttribute('skinWeight');
-        // G3：类型守卫，非 BufferAttribute（如 InterleavedBufferAttribute）时 skip + warn
-        if (!(siRaw instanceof THREE.BufferAttribute)) {
+        // G3 + 2026-09-06 兄弟拍板：兼容所有 BufferAttribute 子类（Uint8/16/32、Int8/16/32、
+        // Float16/32/64 等 Three.js FBXLoader 实际构造的子类）。原 instanceof 检查在
+        // GTS-Play 端跨模块加载时 prototype 链断裂（demo OK, GTS-Play 端 Uint16BufferAttribute
+        // 被误判非 BufferAttribute）→ 跳过修复 → skinIndex 仍指向被删骨 → 蒙皮错乱 → 扭曲。
+        // 用 duck typing 检查 .array + TypedArray 子类型,绕过 prototype 链差异。
+        function isBufferAttributeLike(a: any): boolean {
+            if (a === null || a === undefined) return false;
+            if (typeof a.array === 'undefined') return false;
+            // TypedArray 或普通 Array (Three.js 老版本可能用普通 Array)
+            if (
+                ArrayBuffer.isView(a.array) ||
+                a.array instanceof Array
+            ) {
+                return true;
+            }
+            return false;
+        }
+        if (!isBufferAttributeLike(siRaw)) {
             console.warn(
-                `[bone_converter] fixSkinningIndices 跳过 mesh ${mesh.name}: skinIndex 不是 BufferAttribute` +
+                `[bone_converter] fixSkinningIndices 跳过 mesh ${mesh.name}: skinIndex 缺少 .array 属性` +
                     `（实际类型 ${(siRaw as object)?.constructor?.name ?? 'undefined'}），无法修复`,
             );
             continue;
         }
         const si = siRaw as THREE.BufferAttribute;
-        const sw = swRaw instanceof THREE.BufferAttribute ? (swRaw as THREE.BufferAttribute) : undefined;
+        const sw = isBufferAttributeLike(swRaw) ? (swRaw as THREE.BufferAttribute) : undefined;
         if (swRaw !== undefined && !sw) {
             console.warn(`[bone_converter] fixSkinningIndices 跳过 mesh ${mesh.name} 的 skinWeight: 不是 BufferAttribute`);
         }

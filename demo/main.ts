@@ -273,7 +273,7 @@ function handleZipUpload(file: File): void {
         .then((result) => {
             if (!result) return;
             const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-            log(`processTripoZip 完成，耗时 ${elapsed}s`, 'ok');
+            log(`processTripoZip完成，耗时 ${elapsed}s`, 'ok');
             log(`fbxName: ${result.fbxName}`, 'info');
             log(`fbx 字节数: ${result.fbxByteLength}（${(result.fbxByteLength / 1024).toFixed(1)} KB）`, 'info');
             log(`骨骼 ${result.report.boneCountBefore} → ${result.report.boneCountAfter}，重命名 ${result.report.renameCount}，rest pose 对齐 ${result.report.restPoseAlignedCount}`, 'info');
