@@ -31,6 +31,8 @@ export interface ConvertOptions {
     /** 官方 Mixamo 骨架参考（如 model_EliteGiantess9_lod2.fbx 解析后的根对象）。
      * 提供时转换完成后把同名骨骼的 rest pose（local pos/quat）对齐官方（D6）。 */
     officialRestPose?: THREE.Object3D;
+    /** 是否把网格顶点按轴缩放到官方 lod2 包围盒（D7，默认 true） */
+    alignMeshToOfficial?: boolean;
     /** 是否输出详细日志 */
     verbose?: boolean;
 }

@@ -168,14 +168,16 @@ export function convertTripoToMixamo(
     let restPoseAlignedCount = 0;
     let meshAlignedVertexCount = 0;
     if (options.officialRestPose) {
-        const meshResult = alignMeshToLod2(obj, options.officialRestPose);
-        meshAlignedVertexCount = meshResult.transformedVertexCount;
-        if (meshResult.applied) {
-            warnings.push(
-                `网格顶点变换到 lod2 坐标系: ${meshResult.transformedVertexCount} 顶点, ` +
-                `scale=(${meshResult.scale.x.toFixed(6)},${meshResult.scale.y.toFixed(6)},${meshResult.scale.z.toFixed(6)}), ` +
-                `translate=(${meshResult.translation.x.toFixed(5)},${meshResult.translation.y.toFixed(5)},${meshResult.translation.z.toFixed(5)})`,
-            );
+        if (options.alignMeshToOfficial !== false) {
+            const meshResult = alignMeshToLod2(obj, options.officialRestPose);
+            meshAlignedVertexCount = meshResult.transformedVertexCount;
+            if (meshResult.applied) {
+                warnings.push(
+                    `网格顶点变换到 lod2 坐标系: ${meshResult.transformedVertexCount} 顶点, ` +
+                    `scale=(${meshResult.scale.x.toFixed(6)},${meshResult.scale.y.toFixed(6)},${meshResult.scale.z.toFixed(6)}), ` +
+                    `translate=(${meshResult.translation.x.toFixed(5)},${meshResult.translation.y.toFixed(5)},${meshResult.translation.z.toFixed(5)})`,
+                );
+            }
         }
         const alignResult = alignRestPoseToOfficial(obj, options.officialRestPose);
         restPoseAlignedCount = alignResult.alignedCount;

@@ -32,6 +32,8 @@ export interface UploadPipelineOptions {
     officialRestPose?: THREE.Object3D | null;
     /** 是否嵌入纹理（默认 true） */
     embedTextures?: boolean;
+    /** 是否把网格顶点按轴缩放到官方 lod2 包围盒（默认 true） */
+    alignMeshToOfficial?: boolean;
 }
 
 export interface UploadPipelineResult {
@@ -64,7 +66,9 @@ export async function processTripoZip(
     // 3. 转换（默认用内置官方 lod2 rest pose）
     const official =
         options.officialRestPose === null ? undefined : (options.officialRestPose ?? loadOfficialRestPose());
-    const report = convertToMixamo(obj, official);
+    const report = convertToMixamo(obj, official, {
+        alignMeshToOfficial: options.alignMeshToOfficial,
+    });
     warnings.push(...report.warnings);
 
     // 4. 导出 + 纹理嵌入
