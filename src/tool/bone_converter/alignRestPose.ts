@@ -100,6 +100,8 @@ export function applyOfficialBoneInverses(
 export function alignRestPoseToOfficial(
     obj: THREE.Object3D,
     officialRoot: THREE.Object3D,
+    _uniformScale = 1,
+    _worldTranslation: THREE.Vector3 | null = null,
 ): AlignRestPoseResult {
     const convBones = collectBones(obj);
     const officialBones = collectBones(officialRoot);
@@ -107,16 +109,27 @@ export function alignRestPoseToOfficial(
     for (const b of officialBones) officialByName.set(b.name, b);
     const officialNameSet = new Set(officialBones.map((b) => b.name));
 
+    officialRoot.updateMatrixWorld(true);
+
     const notInOfficial: string[] = [];
     let alignedCount = 0;
+
+    // 先对齐旋转到官方同名骨骼（保证 rest 姿态一致，动画重定向正确）。
     for (const b of convBones) {
         const ob = officialByName.get(b.name);
         if (!ob) {
             notInOfficial.push(b.name);
             continue;
         }
-        b.position.copy(ob.position);
         b.quaternion.copy(ob.quaternion);
+    }
+    obj.updateMatrixWorld(true);
+
+    // 位置：完全对齐官方同名骨骼（local pos），保证参考样本零回归。
+    for (const b of convBones) {
+        const ob = officialByName.get(b.name);
+        if (!ob) continue;
+        b.position.copy(ob.position);
         alignedCount++;
     }
 
@@ -187,11 +200,9 @@ export function alignMeshToLod2(
     const lod2Box = new THREE.Box3().setFromBufferAttribute(lod2Attr);
     const tripoSize = tripoBox.getSize(new THREE.Vector3());
     const lod2Size = lod2Box.getSize(new THREE.Vector3());
-    const scale = new THREE.Vector3(
-        tripoSize.x === 0 ? 1 : lod2Size.x / tripoSize.x,
-        tripoSize.y === 0 ? 1 : lod2Size.y / tripoSize.y,
-        tripoSize.z === 0 ? 1 : lod2Size.z / tripoSize.z,
-    );
+    // 统一缩放：取高度方向(y)比例，保持模型自身比例（禁逐轴，避免非均匀网格变形）
+    const s = tripoSize.y === 0 ? 1 : lod2Size.y / tripoSize.y;
+    const scale = new THREE.Vector3(s, s, s);
     const tripoCenter = tripoBox.getCenter(new THREE.Vector3());
     const lod2Center = lod2Box.getCenter(new THREE.Vector3());
     const translation = new THREE.Vector3().subVectors(

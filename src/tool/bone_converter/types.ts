@@ -33,12 +33,25 @@ export interface ConvertOptions {
     officialRestPose?: THREE.Object3D;
     /** 是否把网格顶点按轴缩放到官方 lod2 包围盒（D7，默认 true） */
     alignMeshToOfficial?: boolean;
+    /** 转换模式（默认 'legacy'）。
+     *  - 'legacy'：现有完整链路（含 D6/D7/rebindJointVerts/boneInverse）
+     *  - 'minimal'：只做命名/索引/骨架，不做任何几何变换（跳过对官方 rest pose 的依赖链），
+     *    仅适用于「Tripo 原始产物本身自洽」的场景（如新 API 产物）。
+     * 默认 'legacy'，不改动老样本行为。 */
+    mode?: 'legacy' | 'minimal';
+    /** 仅调试用：每个子步骤结束后回调（stepName, obj），供逐步导出 FBX 定位扭曲来源。
+     * 不传时零开销，不影响生产行为。 */
+    dumpStep?: (stepName: string, obj: THREE.Object3D) => void;
     /** 是否输出详细日志 */
     verbose?: boolean;
 }
 
 /** 转换报告 */
 export interface ConvertReport {
+    /** 本次转换使用的模式（'legacy' | 'minimal'） */
+    mode: 'legacy' | 'minimal';
+    /** minimal 模式下被跳过的步骤名清单（legacy 为空数组） */
+    skippedSteps: string[];
     /** 是否已是 Mixamo 命名（幂等守卫 early-return，见方案 §5.4.0） */
     alreadyConverted: boolean;
     /** 转换前骨骼数 */
@@ -61,6 +74,8 @@ export interface ConvertReport {
     skeletonRebuilt: boolean;
     /** rest pose 对齐官方骨架的骨骼数（D6：传 officialRestPose 时 >0） */
     restPoseAlignedCount: number;
+    /** minimal 模式是否做了 Z-up→Y-up 朝向立起（不做姿态对齐） */
+    upAxisRotated: boolean;
     /** 网格顶点变换到 lod2 坐标系的顶点数（D7/V12.1：传 officialRestPose 时 >0） */
     meshAlignedVertexCount: number;
     /** 脚踝区 Leg→Foot 重绑顶点数（V12.3 rebindJointVerts：传 officialRestPose 时生效） */
@@ -69,6 +84,8 @@ export interface ConvertReport {
     reboundArmCount: number;
     /** 肩区 Head→Shoulder 重绑顶点数（V12.3 rebindJointVerts：传 officialRestPose 时生效） */
     reboundHeadCount: number;
+    /** 躯干回收 Shoulder→Spine1/Spine2 重绑顶点数（V12.5 rebindJointVerts：传 officialRestPose 时生效） */
+    reboundShoulderToSpineCount: number;
     /** boneInverse 参考系统一为官方 lod2 TransformLink 帧的骨骼数（V12.4：传 officialRestPose 时生效） */
     boneInverseAlignedCount: number;
     /** 未匹配的骨骼名（按白名单保留，需人工检查） */

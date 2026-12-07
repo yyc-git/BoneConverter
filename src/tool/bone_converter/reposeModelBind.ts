@@ -41,6 +41,88 @@ import * as THREE from 'three';
 const SIDE_ARM_BONES = ['Shoulder', 'Arm', 'ForeArm', 'Hand'] as const;
 
 /**
+ * 全身 22 骨核心链（Mixamo 命名）。re-pose / 姿态差异判定均以此为准，禁止按角色名特判。
+ * 躯干 6 + 手臂 8 + 腿 8。
+ */
+export const MIXAMO_CORE_BONES = [
+    'mixamorigHips', 'mixamorigSpine', 'mixamorigSpine1', 'mixamorigSpine2', 'mixamorigNeck', 'mixamorigHead',
+    'mixamorigLeftShoulder', 'mixamorigLeftArm', 'mixamorigLeftForeArm', 'mixamorigLeftHand',
+    'mixamorigRightShoulder', 'mixamorigRightArm', 'mixamorigRightForeArm', 'mixamorigRightHand',
+    'mixamorigLeftUpLeg', 'mixamorigLeftLeg', 'mixamorigLeftFoot', 'mixamorigLeftToeBase',
+    'mixamorigRightUpLeg', 'mixamorigRightLeg', 'mixamorigRightFoot', 'mixamorigRightToeBase',
+] as const;
+
+/**
+ * 测量模型当前 rest pose 与目标骨架（官方/动画 rest）的姿态差异。
+ *
+ * 关键：Tripo 与 Mixamo 骨架的【全局坐标系/朝向】可以相差 ~90°（Y-up vs Z-up、根节点旋转），
+ * 因此不能直接比较同名的世界骨段方向（老样本与 P2 都会得到 ~94° 的假差异）。
+ * 改用与全局坐标系、骨骼 roll 都无关的【关节夹角】签名（纯由骨骼世界位置构成的角度）：
+ *   - 手臂抬升：躯干轴(Head-Hips) 与 (Hand-Shoulder) 的夹角
+ *   - 手臂张角：左右 (Hand-Shoulder) 之间的夹角
+ *   - 腿部张角：左右 (Foot-UpLeg) 之间的夹角（腿并拢 ≈ 0°，腿分开 ≈ 48~52°）
+ *   - 膝盖角：大腿(UpLeg→Leg) 与 小腿(Leg→Foot) 的夹角
+ * 返回模型与目标签名各分量的最大绝对差（度）。
+ * 用途：区分「源 rest 已≈官方 rest」（老样本 → 差异小）与「源 rest 严重偏离官方」
+ * （P2，腿并拢/臂 61° → 差异大 → re-pose + 顶点重绑并跳过 8.7）。
+ */
+export function measureRestPoseDelta(model: THREE.Object3D, animSkeleton: THREE.Object3D, collect?: (key: string, deg: number) => void): number {
+    const collectBones = (root: THREE.Object3D) => {
+        const byName = new Map<string, THREE.Bone>();
+        root.traverse((n) => {
+            if ((n as THREE.Bone).isBone) byName.set(n.name, n as THREE.Bone);
+        });
+        root.updateMatrixWorld(true);
+        const pos = (name: string): THREE.Vector3 | null => {
+            const b = byName.get(name);
+            return b ? b.getWorldPosition(new THREE.Vector3()) : null;
+        };
+        const angleDeg = (a: THREE.Vector3, b: THREE.Vector3): number => {
+            if (a.lengthSq() < 1e-12 || b.lengthSq() < 1e-12) return 0;
+            return (a.normalize().angleTo(b.normalize()) * 180) / Math.PI;
+        };
+        const sig = new Map<string, number>();
+        const sub = (a: string, b: string) => {
+            const pa = pos(a), pb = pos(b);
+            return pa && pb ? pa.sub(pb) : null;
+        };
+        const hips = pos('mixamorigHips'), head = pos('mixamorigHead');
+        if (hips && head) {
+            const up = head.clone().sub(hips);
+            for (const side of ['Left', 'Right']) {
+                const arm = sub(`mixamorig${side}Hand`, `mixamorig${side}Shoulder`);
+                if (arm) sig.set(`${side}ArmElev`, angleDeg(up.clone(), arm));
+                const leg = sub(`mixamorig${side}Foot`, `mixamorig${side}UpLeg`);
+                if (leg) sig.set(`${side}LegSpread`, angleDeg(up.clone(), leg));
+            }
+        }
+        const armL = sub('mixamorigLeftHand', 'mixamorigLeftShoulder');
+        const armR = sub('mixamorigRightHand', 'mixamorigRightShoulder');
+        if (armL && armR) sig.set('armSpan', angleDeg(armL, armR));
+        const legL = sub('mixamorigLeftFoot', 'mixamorigLeftUpLeg');
+        const legR = sub('mixamorigRightFoot', 'mixamorigRightUpLeg');
+        if (legL && legR) sig.set('legSpan', angleDeg(legL, legR));
+        for (const side of ['Left', 'Right']) {
+            const thigh = sub(`mixamorig${side}Leg`, `mixamorig${side}UpLeg`);
+            const shin = sub(`mixamorig${side}Foot`, `mixamorig${side}Leg`);
+            if (thigh && shin) sig.set(`${side}Knee`, angleDeg(thigh, shin));
+        }
+        return sig;
+    };
+    const modelSig = collectBones(model);
+    const animSig = collectBones(animSkeleton);
+    let maxDeg = 0;
+    animSig.forEach((animVal, key) => {
+        const modelVal = modelSig.get(key);
+        if (modelVal === undefined) return;
+        const d = Math.abs(modelVal - animVal);
+        collect?.(key, d);
+        maxDeg = Math.max(maxDeg, d);
+    });
+    return maxDeg;
+}
+
+/**
  * 判断 mesh.skeleton 是否处于「官方 TransformLink 帧」模式（V12.4）。
  * convert 链路（index.ts step 8.7）把官方 lod2 的 boneInverse 注入 skeleton 后，
  * boneInverse 不再自洽：bone.matrixWorld · boneInverse ≠ I（FBX TransformLink 绑定帧
@@ -77,14 +159,21 @@ function isOfficialFrameMode(mesh: THREE.SkinnedMesh): boolean {
  * @param mesh 目标 SkinnedMesh（position/skinIndex/skinWeight 同几何体）
  * @param oldBoneInverse re-pose 前捕获的 skeleton.boneInverses（与 skeleton.bones 同序）
  */
-function rebindSkinVertices(mesh: THREE.SkinnedMesh, oldBoneInverse: THREE.Matrix4[]): void {
+function rebindSkinVertices(
+    mesh: THREE.SkinnedMesh,
+    oldBoneInverse: THREE.Matrix4[],
+    preTransformInverse?: THREE.Matrix4 | null,
+): void {
     const geom = mesh.geometry;
     const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
     const idxAttr = geom.getAttribute('skinIndex') as THREE.BufferAttribute;
     const wgtAttr = geom.getAttribute('skinWeight') as THREE.BufferAttribute;
     const sk = mesh.skeleton;
     if (!posAttr || !idxAttr || !wgtAttr || !sk) return;
-    const bmFwd = mesh.bindMatrix;
+    // 正向矩阵默认 = bindMatrix；若几何已被 D7 的 M（uniform scale + translate）变换，
+    // 先乘 M⁻¹ 把当前局部坐标复原到源 rest 帧，再走 bindMatrix 进入世界空间。
+    const bmFwd = mesh.bindMatrix.clone();
+    if (preTransformInverse) bmFwd.multiply(preTransformInverse);
     const bmInv = mesh.bindMatrix.clone().invert();
     const pos = posAttr.array as Float32Array;
     const idx = idxAttr.array as Uint16Array | Uint32Array;
@@ -118,14 +207,30 @@ function rebindSkinVertices(mesh: THREE.SkinnedMesh, oldBoneInverse: THREE.Matri
     posAttr.needsUpdate = true;
 }
 
+export interface ReposeOptions {
+    /**
+     * 在 D7 网格坐标变换【之前】捕获的每 mesh 旧 boneInverse（与 skeleton.bones 同序）。
+     * 提供时用它作为「旧 bind 帧」，使顶点真正从源 Tripo rest 重绑到官方/动画 rest；
+     * 不提供时退化为在函数入口捕获（适用于 D6 之前调用的场景）。
+     */
+    oldBoneInverses?: Map<THREE.SkinnedMesh, THREE.Matrix4[]>;
+    /** D7 网格坐标变换 M 的逆矩阵（v_源 = Minv · v_当前），rebind 前用于复原局部坐标。 */
+    preTransformInverse?: THREE.Matrix4 | null;
+}
+
 /**
  * 把模型手臂骨 bind re-pose 对齐到 anim rest 帧（方案 F）。
  * 副作用：原地修改 model 手臂 8 骨的 local position/quaternion，重绑定蒙皮顶点
  * （旧 bind 帧 → 新 bind 帧），并重建所有 SkinnedMesh 的 skeleton boneInverse。
  * @param model 已转换（convertTripoToMixamo）的模型根节点
  * @param animSkeleton 原始动画骨架（FBXLoader parse 后，尚未被 clip 驱动）
+ * @param opts 可选：外部捕获的旧绑定帧 / D7 变换逆矩阵（见 ReposeOptions）
  */
-export function rePoseModelBindToAnimRest(model: THREE.Object3D, animSkeleton: THREE.Object3D): void {
+export function rePoseModelBindToAnimRest(
+    model: THREE.Object3D,
+    animSkeleton: THREE.Object3D,
+    opts?: ReposeOptions,
+): void {
     const boneByName = new Map<string, THREE.Bone>();
     model.traverse((n) => {
         if ((n as THREE.Bone).isBone) boneByName.set(n.name, n as THREE.Bone);
@@ -136,6 +241,22 @@ export function rePoseModelBindToAnimRest(model: THREE.Object3D, animSkeleton: T
     });
     animSkeleton.updateMatrixWorld(true);
     model.updateMatrixWorld(true);
+    // 朝向不变式（V12.6）：re-pose 只应重排关节角度 / 局部姿态，不得改变模型整体朝向。
+    // 先测 re-pose 前的 forward（up=Head-Hips, side=RShoulder-LShoulder, forward=side×up），
+    // re-pose 后再测一次；若整体反向（dot<0）则绕世界 up 轴对根骨施加 180° 朝向补偿。
+    // 纯数据驱动，无角色/模型/文件名硬编码；对当前数据 dot≈1，恒定不触发（零回归）。
+    const facingForward = (): THREE.Vector3 | null => {
+        const headB = boneByName.get('mixamorigHead');
+        const hipsB = boneByName.get('mixamorigHips');
+        const lShB = boneByName.get('mixamorigLeftShoulder');
+        const rShB = boneByName.get('mixamorigRightShoulder');
+        if (!headB || !hipsB || !lShB || !rShB) return null;
+        const up = headB.getWorldPosition(new THREE.Vector3()).sub(hipsB.getWorldPosition(new THREE.Vector3()));
+        const side = rShB.getWorldPosition(new THREE.Vector3()).sub(lShB.getWorldPosition(new THREE.Vector3()));
+        if (up.lengthSq() < 1e-12 || side.lengthSq() < 1e-12) return null;
+        return new THREE.Vector3().crossVectors(side.normalize(), up.normalize()).normalize();
+    };
+    const forwardBeforeRepose = facingForward();
     // V11：re-pose 前捕获旧 bind 帧 boneInverse（skeleton.bones 顺序 = skinIndex 索引）
     // V12.4：官方帧模式判定必须在【re-pose 前】捕获点执行——re-pose 把骨骼转到 anim t=0 帧，
     // 该帧恰好与官方 TransformLink bind 帧一致 → matrixWorld·boneInverse≈I，re-pose 后判定
@@ -143,14 +264,22 @@ export function rePoseModelBindToAnimRest(model: THREE.Object3D, animSkeleton: T
     const skinnedMeshes: THREE.SkinnedMesh[] = [];
     const oldBoneInverses = new Map<THREE.SkinnedMesh, THREE.Matrix4[]>();
     const officialFrameFlags = new Map<THREE.SkinnedMesh, boolean>();
+    const providedSnapshot = opts?.oldBoneInverses;
     model.traverse((n) => {
         if ((n as THREE.SkinnedMesh).isSkinnedMesh) {
             const m = n as THREE.SkinnedMesh;
             if (m.skeleton) {
                 skinnedMeshes.push(m);
-                oldBoneInverses.set(m, m.skeleton.boneInverses.map((mi) => mi.clone()));
-                // re-pose 前判定：此时 matrixWorld = convert 输出 rest 帧，与 TransformLink 不同
-                officialFrameFlags.set(m, isOfficialFrameMode(m));
+                const snap = providedSnapshot?.get(m);
+                if (snap) {
+                    // 外部快照（D7 之前的源 rest 自洽帧）：直接采用，且强制走 rebind 路径
+                    oldBoneInverses.set(m, snap.map((mi) => mi.clone()));
+                    officialFrameFlags.set(m, false);
+                } else {
+                    oldBoneInverses.set(m, m.skeleton.boneInverses.map((mi) => mi.clone()));
+                    // re-pose 前判定：此时 matrixWorld = convert 输出 rest 帧，与 TransformLink 不同
+                    officialFrameFlags.set(m, isOfficialFrameMode(m));
+                }
             }
         }
     });
@@ -231,6 +360,25 @@ export function rePoseModelBindToAnimRest(model: THREE.Object3D, animSkeleton: T
         }
     }
     model.updateMatrixWorld(true);
+    // 朝向补偿（V12.6）：re-pose 后 forward 相对 re-pose 前反向 → 绕世界 up 轴对根骨（Hips）
+    // 施加 180° 反向补偿，使 re-pose 只影响关节角度/局部姿态，不改变整体朝向。
+    // 数据驱动（按 forward 向量判定），无「角色是 X 就转 Y 度」式硬编码。
+    const forwardAfterRepose = facingForward();
+    if (forwardBeforeRepose && forwardAfterRepose && forwardBeforeRepose.dot(forwardAfterRepose) < 0) {
+        const hipsBone = boneByName.get('mixamorigHips');
+        const hipsParent = hipsBone?.parent;
+        if (hipsBone && hipsParent) {
+            const upNow = boneByName.get('mixamorigHead');
+            const upVec = upNow
+                ? upNow.getWorldPosition(new THREE.Vector3()).sub(hipsBone.getWorldPosition(new THREE.Vector3())).normalize()
+                : new THREE.Vector3(0, 1, 0);
+            const flip = new THREE.Quaternion().setFromAxisAngle(upVec, Math.PI);
+            const pw = new THREE.Quaternion().setFromRotationMatrix(hipsParent.matrixWorld);
+            const pwInv = pw.clone().invert();
+            hipsBone.quaternion.premultiply(pwInv.multiply(flip).multiply(pw));
+            model.updateMatrixWorld(true);
+        }
+    }
     // V12.4（boneInverse 参考系统一）：官方 TransformLink 帧模式下，蒙皮靠官方非自洽公式
     // （matrixWorld_new × boneInverse_official ≠ I）跟随骨骼，与 off 的渲染行为完全一致，
     // 因此【不 rebind geometry、不 calculateInverses】——calculateInverses 会把官方帧
@@ -248,7 +396,7 @@ export function rePoseModelBindToAnimRest(model: THREE.Object3D, animSkeleton: T
                 // 官方帧模式：geometry 保持 off 参考几何，boneInverse 保持官方帧（不 rebind、不 calculateInverses）
                 continue;
             }
-            rebindSkinVertices(m, oldInv);
+            rebindSkinVertices(m, oldInv, opts?.preTransformInverse ?? null);
             m.skeleton.calculateInverses();
         }
     }
