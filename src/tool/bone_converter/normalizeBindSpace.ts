@@ -50,6 +50,23 @@ export function normalizeBindSpaceToYHeight(obj: THREE.Object3D): {
     });
     if (meshes.length === 0) return { applied: false, sizeBefore: null, sizeAfter: null };
 
+    // 契约：帧置换的 boneInverse 修正量 delta 由单个 bindMatrix B 推导
+    //   （boneInverse' = boneInverse · (B · R⁻¹ · B⁻¹)），对网格几何/所有 skeleton 统一施加。
+    // 故要求所有 SkinnedMesh 共享同一 bindMatrix；多 SkinnedMesh 且 bindMatrix 不同时，
+    // 单一 B 推导的 delta 对其它网格不再满足「蒙皮/渲染世界位置逐顶点完全不变」的不变量。
+    // 生产契约每模型 1 个 SkinnedMesh（见文件头注释），违反即为上游回归，直接报错而非静默出错。
+    const B0 = meshes[0].bindMatrix;
+    for (let i = 1; i < meshes.length; i++) {
+        if (meshes[i].bindMatrix.elements.some((v, k) => v !== B0.elements[k])) {
+            throw new Error(
+                `normalizeBindSpace: 发现 ${meshes.length} 个 SkinnedMesh 且 bindMatrix 不一致` +
+                    `（mesh[0]=${meshes[0].name || '<unnamed>'} vs mesh[${i}]=${meshes[i].name || '<unnamed>'}）；` +
+                    '本函数以单一 bindMatrix 推导 boneInverse 修正量，多 bindMatrix 会破坏蒙皮/渲染位置不变性。' +
+                    '请先保证所有 SkinnedMesh 共享同一 bindMatrix 再调用 normalizeBindSpaceToYHeight。'
+            );
+        }
+    }
+
     // 以第一个蒙皮网格的 bind 几何 attr 判定轴（生产契约每模型 1 个 SkinnedMesh）
     const axis = geometryLongestAxis(meshes[0].geometry);
     if (axis !== 'Z') return { applied: false, sizeBefore: null, sizeAfter: null };

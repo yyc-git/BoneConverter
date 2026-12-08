@@ -5,7 +5,7 @@
  * rest pose 对齐（D6）+ 网格坐标变换（D7）+ 关节重绑（V12.3）+ boneInverse（V12.4）。
  */
 import * as THREE from 'three';
-import { convertTripoToMixamo, ConvertOptions, ConvertReport } from '../bone_converter';
+import { convertTripoToMixamo, ConvertReport } from '../bone_converter';
 
 /**
  * 转换骨骼。原地修改 obj。
@@ -23,10 +23,6 @@ import { convertTripoToMixamo, ConvertOptions, ConvertReport } from '../bone_con
 export function convertToMixamo(
     obj: THREE.Object3D,
     officialRestPose?: THREE.Object3D,
-    options: Omit<ConvertOptions, 'officialRestPose'> = {},
 ): ConvertReport {
-    return convertTripoToMixamo(
-        obj,
-        officialRestPose ? { ...options, officialRestPose } : options,
-    );
+    return convertTripoToMixamo(obj, officialRestPose ? { officialRestPose } : {});
 }

@@ -10,7 +10,7 @@ Feature: bone_converter D1 package 骨架验证
         When checking the bone_converter package.json
         Then the package name should be bone-converter
         And the package should depend on three 0.159.0
-        And the package main field should point to ./dist/index.js
+        And the package main field should point to ./src/index.ts
         And the package should define the webpack:dev-server script
         And the package should define the test:e2e script
         And the package should define the test:bdd script
@@ -18,7 +18,7 @@ Feature: bone_converter D1 package 骨架验证
 
     Scenario: 工具模块与 demo 文件齐全
         When listing modules in src/tool/bone_converter
-        Then the module list should contain 13 files
+        Then the module list should contain 12 files
         And the module list should contain index.ts
         And the module list should contain types.ts
         And the module list should contain BoneMapping.ts

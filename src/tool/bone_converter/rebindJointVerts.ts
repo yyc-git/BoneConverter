@@ -34,8 +34,6 @@ export interface RebindJointResult {
     armShoulderCount: number;
     /** 肩区 Head→Shoulder 重绑顶点数 */
     headLeakCount: number;
-    /** 躯干回收（临时） */
-    shoulderToSpineCount: number;
 }
 
 /** 重绑配置 */
@@ -50,18 +48,6 @@ export interface RebindJointOptions {
  * 靠近肩关节的一小部分顶点，使重绑后 Shoulder 成为主导但不独占（见 V12.3 验证摘要）。
  */
 export const DEFAULT_ARM_SHOULDER_T = 0.35;
-
-/**
- * 躯干回收的 y_norm 上限。实测肩部顶点下沿：老样本 0.72~0.84、API-FINAL 0.72~0.84，
- * 取 0.58 给肩部下沿留约 0.14 的余量，避免误迁真正属于肩帽的顶点。
- */
-export const DEFAULT_SHOULDER_TORSO_MAX_Y_NORM = 0.58;
-
-/**
- * 脊柱邻近比：min(到 Spine1/Spine2 骨段距离) < 到 Shoulder 骨段距离 × 该比值
- * 才认定为「躯干泄漏」。1.5 表示必须明显更靠近脊柱，防止把肩部顶点拉走。
- */
-export const DEFAULT_SPINE_PROXIMITY_RATIO = 1.5;
 
 /** 区域分桶骨名清单（Mixamo 基础身骨，与 diag-arm-leg-region 一致，不含手指） */
 const REGION_BONES = [
@@ -79,15 +65,6 @@ function segmentT(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3): number 
     if (len2 === 0) return 0.5;
     const t = new THREE.Vector3().subVectors(p, a).dot(ab) / len2;
     return Math.min(1, Math.max(0, t));
-}
-
-/** 点到线段 A→B 的最近距离（投影夹在 [0,1]，A/B 重合时退化为点距） */
-function pointSegmentDistance(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3): number {
-    const ab = new THREE.Vector3().subVectors(b, a);
-    const len2 = ab.lengthSq();
-    if (len2 === 0) return p.distanceTo(a);
-    const t = Math.min(1, Math.max(0, new THREE.Vector3().subVectors(p, a).dot(ab) / len2));
-    return p.distanceTo(a.clone().addScaledVector(ab, t));
 }
 
 /**
@@ -135,27 +112,8 @@ export function rebindJointVerts(
     let footReboundCount = 0;
     let armShoulderCount = 0;
     let headLeakCount = 0;
-    let shoulderToSpineCount = 0;
 
-    const meshes = collectSkinnedMeshes(obj);
-
-    // 模型高度归一（0=脚，1=头）。顶点 y 与官方骨 world y 同尺度（网格世界缩放=1），
-    // 因此直接用网格 local y 与 boneWorld 比较。
-    let yMin = Infinity;
-    let yMax = -Infinity;
-    for (const m of meshes) {
-        const pa = m.geometry.getAttribute('position') as THREE.BufferAttribute | null;
-        if (!pa) continue;
-        for (let i = 0; i < pa.count; i++) {
-            const y = pa.getY(i);
-            if (y < yMin) yMin = y;
-            if (y > yMax) yMax = y;
-        }
-    }
-    const height = yMax - yMin;
-    const yNormOf = (y: number): number => (height > 1e-6 ? (y - yMin) / height : 0);
-
-    for (const mesh of meshes) {
+    for (const mesh of collectSkinnedMeshes(obj)) {
         const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | null;
         const siAttr = mesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute | null;
         const swAttr = mesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute | null;
@@ -238,73 +196,5 @@ export function rebindJointVerts(
         if (swAttr instanceof THREE.BufferAttribute) swAttr.needsUpdate = true;
     }
 
-    // ── 4. 躯干回收（V12.5，独立第二遍）──
-    // 不改动上面 V12.3 三类重绑的既有行为；这里只处理「主导骨=同侧 Shoulder」且
-    // y_norm 低于肩部下沿、又明显更靠近脊柱的顶点，整权迁移到 Spine1/Spine2。
-    // 注意：不能使用 `instanceof THREE.BufferAttribute` 判定（FBXLoader 与本包可能
-    // 加载到不同的 three 模块实例，ESM/CJS 混用会恒为 false），故本遍用鸭子类型取数组。
-    for (const mesh of meshes) {
-        const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | null;
-        const siAttr = mesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute | null;
-        const swAttr = mesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute | null;
-        const si = (siAttr as THREE.BufferAttribute | null)?.array as Uint16Array | undefined;
-        const sw = (swAttr as THREE.BufferAttribute | null)?.array as Float32Array | undefined;
-        const bones = mesh.skeleton ? mesh.skeleton.bones : [];
-        if (!posAttr || !si || !sw || bones.length === 0) continue;
-
-        const boneIndexByName = new Map<string, number>();
-        bones.forEach((b, i) => boneIndexByName.set(b.name, i));
-        const spine1Idx = boneIndexByName.get('mixamorigSpine1');
-        const spine2Idx = boneIndexByName.get('mixamorigSpine2');
-        const s1 = boneWorld.get('mixamorigSpine1');
-        const s2 = boneWorld.get('mixamorigSpine2');
-        const neck = boneWorld.get('mixamorigNeck');
-        if (spine1Idx === undefined || spine2Idx === undefined || !s1 || !s2 || !neck) continue;
-
-        const vTmp = new THREE.Vector3();
-        for (let v = 0; v < posAttr.count; v++) {
-            let domSlot = -1;
-            let domW = -1;
-            for (let k = 0; k < 4; k++) {
-                const w = sw[v * 4 + k];
-                if (w > domW) {
-                    domW = w;
-                    domSlot = k;
-                }
-            }
-            if (domSlot < 0) continue;
-            const domName = bones[si[v * 4 + domSlot]]?.name;
-            if (domName !== 'mixamorigLeftShoulder' && domName !== 'mixamorigRightShoulder') continue;
-
-            vTmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v));
-            if (yNormOf(vTmp.y) >= DEFAULT_SHOULDER_TORSO_MAX_Y_NORM) continue;
-
-            const side = domName === 'mixamorigLeftShoulder' ? 'Left' : 'Right';
-            const shPos = boneWorld.get(`mixamorig${side}Shoulder`);
-            const armPos = boneWorld.get(`mixamorig${side}Arm`);
-            if (!shPos || !armPos) continue;
-
-            const dSpine1 = pointSegmentDistance(vTmp, s1, s2);
-            const dSpine2 = pointSegmentDistance(vTmp, s2, neck);
-            const dShoulder = pointSegmentDistance(vTmp, shPos, armPos);
-            if (Math.min(dSpine1, dSpine2) >= dShoulder * DEFAULT_SPINE_PROXIMITY_RATIO) continue;
-
-            const sum = dSpine1 + dSpine2;
-            const w1 = sum > 1e-9 ? dSpine2 / sum : 0.5;
-            si[v * 4] = spine1Idx;
-            si[v * 4 + 1] = spine2Idx;
-            si[v * 4 + 2] = spine1Idx;
-            si[v * 4 + 3] = spine1Idx;
-            sw[v * 4] = w1;
-            sw[v * 4 + 1] = 1 - w1;
-            sw[v * 4 + 2] = 0;
-            sw[v * 4 + 3] = 0;
-            shoulderToSpineCount++;
-        }
-
-        (siAttr as THREE.BufferAttribute).needsUpdate = true;
-        (swAttr as THREE.BufferAttribute).needsUpdate = true;
-    }
-
-    return { footReboundCount, armShoulderCount, headLeakCount, shoulderToSpineCount };
+    return { footReboundCount, armShoulderCount, headLeakCount };
 }
