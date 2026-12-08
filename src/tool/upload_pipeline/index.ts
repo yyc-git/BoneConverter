@@ -32,6 +32,11 @@ export interface UploadPipelineOptions {
     officialRestPose?: THREE.Object3D | null;
     /** 是否嵌入纹理（默认 true） */
     embedTextures?: boolean;
+    /** 是否把网格顶点按轴缩放到官方 lod2 包围盒（默认 true） */
+    alignMeshToOfficial?: boolean;
+    /** 转换模式（默认 'legacy'）。'minimal' 只做命名/索引/骨架，不做任何几何变换，
+     * 不加载官方 rest pose。用于 Tripo 原始产物本身自洽的场景（如新 API 产物）。 */
+    mode?: 'legacy' | 'minimal';
 }
 
 export interface UploadPipelineResult {
@@ -61,10 +66,18 @@ export async function processTripoZip(
     // 2. 加载
     const obj = loadFbx(unzipped.fbxBytes);
 
-    // 3. 转换（默认用内置官方 lod2 rest pose）
+    // 3. 转换（默认用内置官方 lod2 rest pose；minimal 模式不加载、不依赖官方骨架）
+    const mode = options.mode ?? 'legacy';
     const official =
-        options.officialRestPose === null ? undefined : (options.officialRestPose ?? loadOfficialRestPose());
-    const report = convertToMixamo(obj, official);
+        mode === 'minimal'
+            ? undefined
+            : options.officialRestPose === null
+              ? undefined
+              : (options.officialRestPose ?? loadOfficialRestPose());
+    const report = convertToMixamo(obj, official, {
+        alignMeshToOfficial: options.alignMeshToOfficial,
+        mode,
+    });
     warnings.push(...report.warnings);
 
     // 4. 导出 + 纹理嵌入

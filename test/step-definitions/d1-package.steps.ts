@@ -64,8 +64,8 @@ defineFeature(feature, (test) => {
         and("the package should depend on three 0.159.0", () => {
             expect(pkg.dependencies.three).toBe("0.159.0");
         });
-        and("the package main field should point to ./src/index.ts", () => {
-            expect(pkg.main).toBe("./src/index.ts");
+        and("the package main field should point to ./dist/index.js", () => {
+            expect(pkg.main).toBe("./dist/index.js");
         });
         and("the package should define the webpack:dev-server script", () => {
             expect(pkg.scripts["webpack:dev-server"]).toBeDefined();
@@ -94,8 +94,8 @@ defineFeature(feature, (test) => {
             const dir = path.join(PKG_DIR, "src/tool/bone_converter");
             modules = fs.readdirSync(dir).filter((f) => f.endsWith(".ts"));
         });
-        then("the module list should contain 12 files", () => {
-            expect(modules.length).toBe(12);
+        then("the module list should contain 13 files", () => {
+            expect(modules.length).toBe(13);
         });
         and("the module list should contain index.ts", () => {
             expect(modules).toContain("index.ts");
