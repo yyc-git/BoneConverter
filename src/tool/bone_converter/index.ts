@@ -327,12 +327,14 @@ export function convertTripoToMixamo(
             rebindCounts.footReboundCount > 0 ||
             rebindCounts.armShoulderCount > 0 ||
             rebindCounts.headLeakCount > 0 ||
-            rebindCounts.shoulderToSpineCount > 0
+            rebindCounts.shoulderToSpineCount > 0 ||
+            rebindCounts.upLegToTorsoReclaimCount > 0
         ) {
             warnings.push(
-                `关节区权重重绑(V12.3/V12.5): 脚踝Leg→Foot ${rebindCounts.footReboundCount} 顶点, ` +
+                `关节区权重重绑(V12.3/V12.5/V13): 脚踝Leg→Foot ${rebindCounts.footReboundCount} 顶点, ` +
                     `上臂Arm→Shoulder ${rebindCounts.armShoulderCount} 顶点, 肩区Head→Shoulder ${rebindCounts.headLeakCount} 顶点, ` +
-                    `躯干Shoulder→Spine ${rebindCounts.shoulderToSpineCount} 顶点`,
+                    `躯干Shoulder→Spine ${rebindCounts.shoulderToSpineCount} 顶点, ` +
+                    `腰段UpLeg→Hips ${rebindCounts.upLegToTorsoReclaimCount} 顶点`,
             );
         }
         dump?.('08-rebindJointVerts', obj);

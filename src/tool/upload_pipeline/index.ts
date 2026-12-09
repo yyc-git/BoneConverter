@@ -17,11 +17,13 @@ import { loadFbx } from './loadFbx';
 import { convertToMixamo } from './convertToMixamo';
 import { exportFbx, countEmbeddedTextures } from './exportFbx';
 import { loadOfficialRestPose } from './officialRestPose';
+import { normalizeToYUp } from './normalizeToYUp';
 import type { ConvertReport } from '../bone_converter';
 
 export type { UnzippedTripo } from './unzipTripoZip';
 export { unzipTripoZip } from './unzipTripoZip';
 export { loadFbx } from './loadFbx';
+export { normalizeToYUp } from './normalizeToYUp';
 export { convertToMixamo } from './convertToMixamo';
 export { exportFbx, countEmbeddedTextures } from './exportFbx';
 export { loadOfficialRestPose } from './officialRestPose';
@@ -79,6 +81,13 @@ export async function processTripoZip(
         mode,
     });
     warnings.push(...report.warnings);
+
+    // 3.5 统一成 Y-up（游戏/官方资产口径）：Tripo 源是 Z-up，
+    //     不转的话进游戏整具模型绕 X 躺倒 90°（观感=身子朝地、腰被折住）
+    const yup = normalizeToYUp(obj);
+    if (yup.rotated) {
+        warnings.push(`轴向归一: ${yup.sizeBefore.join('/')} → ${yup.sizeAfter.join('/')}（绕 X ${yup.degX}°）`);
+    }
 
     // 4. 导出 + 纹理嵌入
     const embedTextures = options.embedTextures ?? true;

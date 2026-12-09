@@ -36,6 +36,8 @@ export interface RebindJointResult {
     headLeakCount: number;
     /** 躯干回收（临时） */
     shoulderToSpineCount: number;
+    /** 腰段回收（第 5 类）：主导骨为 UpLeg 但落在腰段、且明显更靠近 Hips→Spine1 的顶点，整权迁到 Hips */
+    upLegToTorsoReclaimCount: number;
 }
 
 /** 重绑配置 */
@@ -62,6 +64,26 @@ export const DEFAULT_SHOULDER_TORSO_MAX_Y_NORM = 0.58;
  * 才认定为「躯干泄漏」。1.5 表示必须明显更靠近脊柱，防止把肩部顶点拉走。
  */
 export const DEFAULT_SPINE_PROXIMITY_RATIO = 1.5;
+
+/**
+ * 腰段回收的 y_norm 上限（归一化身高，0=脚、1=头）。
+ * 实测 V1 泄漏顶点 bind 高度集中在 0.50~0.58（腰段）；0.72 给腰段以上留余量，
+ * 更高处多为胸/肩区，不属于 UpLeg 泄漏。
+ */
+export const DEFAULT_UPLEG_TORSO_MAX_Y_NORM = 0.72;
+
+/**
+ * 腰段回收的 y_norm 下限。<=0.5 属腿/膝/脚区（红线：一个都不许改），
+ * 故回收范围严格取 (0.5, 0.72)。
+ */
+export const DEFAULT_UPLEG_TORSO_MIN_Y_NORM = 0.5;
+
+/**
+ * 躯干邻近比：到 Hips→Spine1 骨段距离 < 到同侧 UpLeg→Leg 骨段距离 × 该比值
+ * 才认定为「腰段泄漏」。0.8 表示必须明显更靠近躯干中轴；大腿表面顶点因紧贴
+ * UpLeg→Leg 骨段而不满足（ratio 远大于 1），从而被排除。
+ */
+export const DEFAULT_TORSO_PROXIMITY_RATIO = 0.8;
 
 /** 区域分桶骨名清单（Mixamo 基础身骨，与 diag-arm-leg-region 一致，不含手指） */
 const REGION_BONES = [
@@ -136,6 +158,7 @@ export function rebindJointVerts(
     let armShoulderCount = 0;
     let headLeakCount = 0;
     let shoulderToSpineCount = 0;
+    let upLegToTorsoReclaimCount = 0;
 
     const meshes = collectSkinnedMeshes(obj);
 
@@ -306,5 +329,78 @@ export function rebindJointVerts(
         (swAttr as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    return { footReboundCount, armShoulderCount, headLeakCount, shoulderToSpineCount };
+    // ── 5. 腰段回收（V13，独立第三遍）──
+    // V1 根因：Tripo 的 ThighTwist 伸进腰段，restructureHierarchy 把 ThighTwist 并入
+    // UpLeg 后，腰腹表面顶点被蒙皮到同侧 UpLeg（大腿）。本遍把「主导骨=同侧 UpLeg、
+    // y_norm∈(0.5,0.72)、且到 Hips→Spine1 骨段明显更近（ratio<0.8）于同侧 UpLeg→Leg」
+    // 的顶点整权迁到 Hips。整权迁移（不做距离分配、不缩放/不收窄几何），理由：EG 腰段
+    // band(0.50–0.58) 主导骨 hips 占 82%，整权给 Hips 最贴近官方分布，且不引入新的
+    // 分配常数（与「禁改几何」约束正交）。腿/膝/脚区（y_norm<=0.5）一律跳过（红线）。
+    // 与第 4 遍同样用鸭子类型取数组（跨 three 模块实例，instanceof 不可靠）。
+    for (const mesh of meshes) {
+        const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | null;
+        const siAttr = mesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute | null;
+        const swAttr = mesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute | null;
+        const si = (siAttr as THREE.BufferAttribute | null)?.array as Uint16Array | undefined;
+        const sw = (swAttr as THREE.BufferAttribute | null)?.array as Float32Array | undefined;
+        const bones = mesh.skeleton ? mesh.skeleton.bones : [];
+        if (!posAttr || !si || !sw || bones.length === 0) continue;
+
+        const boneIndexByName = new Map<string, number>();
+        bones.forEach((b, i) => boneIndexByName.set(b.name, i));
+        const hipsIdx = boneIndexByName.get('mixamorigHips');
+        const hipsPos = boneWorld.get('mixamorigHips');
+        const spine1Pos = boneWorld.get('mixamorigSpine1');
+        if (hipsIdx === undefined || !hipsPos || !spine1Pos) continue;
+
+        const vTmp = new THREE.Vector3();
+        for (let v = 0; v < posAttr.count; v++) {
+            let domSlot = -1;
+            let domW = -1;
+            for (let k = 0; k < 4; k++) {
+                const w = sw[v * 4 + k];
+                if (w > domW) {
+                    domW = w;
+                    domSlot = k;
+                }
+            }
+            if (domSlot < 0) continue;
+            const domName = bones[si[v * 4 + domSlot]]?.name;
+            if (domName !== 'mixamorigLeftUpLeg' && domName !== 'mixamorigRightUpLeg') continue;
+
+            vTmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v));
+            const yN = yNormOf(vTmp.y);
+            if (yN <= DEFAULT_UPLEG_TORSO_MIN_Y_NORM || yN >= DEFAULT_UPLEG_TORSO_MAX_Y_NORM) continue;
+
+            const side = domName === 'mixamorigLeftUpLeg' ? 'Left' : 'Right';
+            const upLegPos = boneWorld.get(`mixamorig${side}UpLeg`);
+            const legPos = boneWorld.get(`mixamorig${side}Leg`);
+            if (!upLegPos || !legPos) continue;
+
+            const dTorso = pointSegmentDistance(vTmp, hipsPos, spine1Pos);
+            const dLeg = pointSegmentDistance(vTmp, upLegPos, legPos);
+            if (dTorso >= dLeg * DEFAULT_TORSO_PROXIMITY_RATIO) continue;
+
+            si[v * 4] = hipsIdx;
+            si[v * 4 + 1] = hipsIdx;
+            si[v * 4 + 2] = hipsIdx;
+            si[v * 4 + 3] = hipsIdx;
+            sw[v * 4] = 1;
+            sw[v * 4 + 1] = 0;
+            sw[v * 4 + 2] = 0;
+            sw[v * 4 + 3] = 0;
+            upLegToTorsoReclaimCount++;
+        }
+
+        (siAttr as THREE.BufferAttribute).needsUpdate = true;
+        (swAttr as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    return {
+        footReboundCount,
+        armShoulderCount,
+        headLeakCount,
+        shoulderToSpineCount,
+        upLegToTorsoReclaimCount,
+    };
 }
