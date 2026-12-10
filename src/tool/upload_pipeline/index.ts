@@ -34,6 +34,10 @@ export interface UploadPipelineOptions {
     officialRestPose?: THREE.Object3D | null;
     /** 是否嵌入纹理（默认 true） */
     embedTextures?: boolean;
+    /** rest 差超过该角度才做全身 re-pose（默认 20°；排障用，设大值可强制走老样本路径） */
+    reposeThresholdDeg?: number;
+    /** 排障：每个转换子步骤结束后回调（stepName, obj），可导出中间产物逐步定位。 */
+    dumpStep?: (stepName: string, obj: any) => void;
     /** 是否把网格顶点按轴缩放到官方 lod2 包围盒（默认 true） */
     alignMeshToOfficial?: boolean;
     /** 转换模式（默认 'legacy'）。'minimal' 只做命名/索引/骨架，不做任何几何变换，
@@ -79,6 +83,8 @@ export async function processTripoZip(
     const report = convertToMixamo(obj, official, {
         alignMeshToOfficial: options.alignMeshToOfficial,
         mode,
+        reposeThresholdDeg: options.reposeThresholdDeg,
+        dumpStep: options.dumpStep,
     });
     warnings.push(...report.warnings);
 
