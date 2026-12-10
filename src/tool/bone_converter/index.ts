@@ -260,7 +260,7 @@ export function convertTripoToMixamo(
                 ? (key: string, deg: number) => warnings.push(`rest pose bone ${key}: ${deg.toFixed(2)}`)
                 : undefined;
         const restDeltaDeg = measureRestPoseDelta(obj, options.officialRestPose, debugRestPose);
-        reposeNeeded = restDeltaDeg > (options.reposeThresholdDeg ?? 20);
+        reposeNeeded = restDeltaDeg > 20;
         warnings.push(
             `rest pose 差异: ${restDeltaDeg.toFixed(2)}° (${reposeNeeded ? '需 re-pose 全身' : '已接近官方，保持原路径'})`,
         );

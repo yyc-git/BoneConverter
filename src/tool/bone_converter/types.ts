@@ -39,9 +39,6 @@ export interface ConvertOptions {
      *    仅适用于「Tripo 原始产物本身自洽」的场景（如新 API 产物）。
      * 默认 'legacy'，不改动老样本行为。 */
     mode?: 'legacy' | 'minimal';
-    /** rest 差超过该角度才做全身 re-pose + 顶点重绑（默认 20°）。
-     *  排障用：设为很大的值可强制走"老样本路径"（只 D6/D7，不 re-pose）。 */
-    reposeThresholdDeg?: number;
     /** 仅调试用：每个子步骤结束后回调（stepName, obj），供逐步导出 FBX 定位扭曲来源。
      * 不传时零开销，不影响生产行为。 */
     dumpStep?: (stepName: string, obj: THREE.Object3D) => void;
